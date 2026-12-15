@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>GetVoice – Text to Speech</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+       font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif;
+       background:radial-gradient(circle at top,#1e293b 0%,#0f172a 55%,#0b1120 100%);color:#e5e7eb}
+  .card{background:#111827;width:min(560px,92vw);padding:28px;border-radius:16px;border:1px solid #1f2937;box-shadow:0 10px 40px rgba(0,0,0,.45)}
+  h1{margin:0 0 18px;font-size:22px;color:#f9fafb}
+  h1 small{font-size:12px;color:#9ca3af;font-weight:400}
+  textarea{width:100%;height:150px;padding:12px;font-size:16px;border:1px solid #374151;border-radius:10px;resize:vertical;font-family:inherit;background:#0b1220;color:#f3f4f6}
+  textarea:focus,select:focus{outline:2px solid #6366f1;outline-offset:1px;border-color:#6366f1}
+  .row{display:flex;gap:12px;margin:14px 0}
+  #instructions{height:64px;font-size:14px;margin-top:12px}
+  .hint{font-size:12px;color:#6b7280;margin-top:4px}
+  label{flex:1;font-size:13px;color:#9ca3af;display:flex;flex-direction:column;gap:6px}
+  label{min-width:0}
+  select{width:100%;min-width:0;padding:10px;font-size:15px;border:1px solid #374151;border-radius:8px;background:#0b1220;color:#f3f4f6}
+  .btns{display:flex;gap:10px}
+  button{flex:1;padding:12px;font-size:16px;border:0;border-radius:10px;cursor:pointer;font-weight:600}
+  #generate{background:#6366f1;color:#fff}
+  #generate:hover:not(:disabled){background:#4f46e5}
+  #play{background:#0d9488;color:#fff}
+  #play:hover:not(:disabled){background:#0f766e}
+  #stop{background:#374151;color:#e5e7eb}
+  #stop:hover{background:#4b5563}
+  #download{width:100%;margin-top:10px;background:#16a34a;color:#fff}
+  #download:hover:not(:disabled){background:#15803d}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  #status{margin-top:12px;font-size:13px;color:#9ca3af;min-height:1em}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>🔊 Text to Speech <small>powered by Gemini</small></h1>
+  <textarea id="text" placeholder="কিছু লিখুন… / Type something…">আসসালামু আলাইকুম! আপনি কেমন আছেন? এটি একটি টেক্সট টু স্পিচ ডেমো।</textarea>
+  <div class="row">
+    <label>Voice
+      <select id="gender"><option value="female">Female</option><option value="male">Male</option></select>
+    </label>
+    <label>Language
+      <select id="lang"><option value="bn" selected>বাংলা (Bangladesh)</option><option value="en">English</option></select>
+    </label>
+  </div>
+  <div class="row">
+    <label>Voice name
+      <select id="voice"><option value="auto">Auto</option></select>
+    </label>
+    <label>Model
+      <select id="model">
+        <option value="gemini-3.8-flash-tts">Gemini Flash TTS (best quality)</option>
+        <option value="gemini-3.8-flash-lite-tts">Gemini Flash Lite TTS (faster)</option>
+      </select>
+    </label>
+  </div>
+  <label>Voice instructions (optional)
+    <textarea id="instructions" maxlength="500" placeholder="e.g. calm documentary narrator, slow pace, warm and friendly"></textarea>
+  </label>
+  <div class="btns" style="margin-top:14px">
+    <button id="generate">Generate</button>
+    <button id="play" disabled>▶ Play</button>
+    <button id="stop">Stop</button>
+  </div>
+  <button id="download" disabled>⬇ Download MP3</button>
+  <div id="status"></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const status = t => { $('status').textContent = t; };
+let audio = null, ctrl = null, wavBlob = null, wavUrl = null, mp3Blob = null, meta = null;
+
+function stopAudio(){ if (audio){ audio.pause(); audio.currentTime = 0; } }
+
+function playLast(){
+  if (!wavUrl) return;
+  stopAudio();
+  audio = new Audio(wavUrl);
+  audio.onended = () => status('Done.');
+  audio.play().then(() => status('Playing…')).catch(e => status('Error: ' + e.message));
+}
+
+$('generate').onclick = async () => {
+  const text = $('text').value.trim();
+  if (!text) { status('Please type some text.'); return; }
+  if (ctrl) ctrl.abort();
+  stopAudio();
+  ctrl = new AbortController();
+  $('generate').disabled = true;
+  status('Generating voice…');
+  try {
+    const lang = $('lang').value, gender = $('gender').value;
+    const r = await fetch('/api/tts', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
+      body: JSON.stringify({ text, lang, gender, voice: $('voice').value, model: $('model').value,
+                             instructions: $('instructions').value.trim() })
+    });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || ('Error ' + r.status)); }
+    if (wavUrl) URL.revokeObjectURL(wavUrl);
+    wavBlob = await r.blob();
+    wavUrl = URL.createObjectURL(wavBlob);
+    mp3Blob = null;
+    meta = { lang, gender, time: Date.now() };
+    $('play').disabled = false;
+    $('download').disabled = false;
+    playLast();
+    const used = r.headers.get('X-Voice');
+    if (used) setTimeout(() => { if ($('status').textContent === 'Playing…') status('Playing… (voice: ' + used + ')'); }, 0);
+  } catch (e) {
+    if (e.name !== 'AbortError') status('Error: ' + e.message);
+  } finally { $('generate').disabled = false; ctrl = null; }
+};
+
+$('play').onclick = playLast;
+
+// Voice list depends on language + gender
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function loadVoices(){
+  const lang = $('lang').value, gender = $('gender').value, sel = $('voice'), prev = sel.value;
+  try {
+    const j = await (await fetch(`/api/voices?lang=${lang}&gender=${gender}`)).json();
+    const opts = [`<option value="auto">Auto (${esc(j.auto)})</option>`];
+    opts.push('<optgroup label="Gemini voices">' + j.prebuilt.map(v => `<option value="${v}">${v}</option>`).join('') + '</optgroup>');
+    if (j.regional.length) opts.push('<optgroup label="More voices (Google catalog)">' + j.regional.map(v =>
+      `<option value="${esc(v.id)}">${esc(v.label)}${v.language ? ' – ' + esc(v.language) : ''}</option>`).join('') + '</optgroup>');
+    sel.innerHTML = opts.join('');
+    if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  } catch (e) { sel.innerHTML = '<option value="auto">Auto</option>'; }
+}
+$('lang').onchange = loadVoices;
+$('gender').onchange = loadVoices;
+loadVoices();
+$('stop').onclick = () => { if (ctrl) ctrl.abort(); stopAudio(); status('Stopped.'); };
+
+// --- WAV -> MP3 (in the browser, with lamejs) ---
+function parseWav(buf){
+  const v = new DataView(buf);
+  const tag = o => String.fromCharCode(v.getUint8(o), v.getUint8(o+1), v.getUint8(o+2), v.getUint8(o+3));
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw new Error('Not a WAV file');
+  let p = 12, fmt = null;
+  while (p + 8 <= buf.byteLength) {
+    const id = tag(p), size = v.getUint32(p + 4, true), body = p + 8;
+    if (id === 'fmt ') fmt = { channels: v.getUint16(body + 2, true), rate: v.getUint32(body + 4, true), bits: v.getUint16(body + 14, true) };
+    if (id === 'data') {
+      if (!fmt || fmt.bits !== 16) throw new Error('Unsupported WAV format');
+      const len = Math.min(size, buf.byteLength - body);
+      const all = new Int16Array(buf.slice(body, body + (len - len % 2)));
+      // mix down to mono if needed
+      if (fmt.channels === 1) return { rate: fmt.rate, samples: all };
+      const n = Math.floor(all.length / fmt.channels), mono = new Int16Array(n);
+      for (let i = 0; i < n; i++) { let s = 0; for (let c = 0; c < fmt.channels; c++) s += all[i * fmt.channels + c]; mono[i] = s / fmt.channels; }
+      return { rate: fmt.rate, samples: mono };
+    }
+    p = body + size + (size % 2);
+  }
+  throw new Error('WAV has no audio data');
+}
+
+function wavToMp3(buf){
+  const { rate, samples } = parseWav(buf);
+  const enc = new lamejs.Mp3Encoder(1, rate, 128);
+  const out = [];
+  for (let i = 0; i < samples.length; i += 1152) {
+    const d = enc.encodeBuffer(samples.subarray(i, i + 1152));
+    if (d.length) out.push(new Uint8Array(d));
+  }
+  const end = enc.flush();
+  if (end.length) out.push(new Uint8Array(end));
+  return new Blob(out, { type: 'audio/mpeg' });
+}
+
+function save(blob, ext){
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `getvoice-${meta.lang}-${meta.gender}-${meta.time}.${ext}`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+$('download').onclick = async () => {
+  if (!wavBlob) return;
+  try {
+    if (typeof lamejs === 'undefined') throw new Error('MP3 encoder did not load');
+    if (!mp3Blob) { status('Converting to MP3…'); mp3Blob = wavToMp3(await wavBlob.arrayBuffer()); }
+    save(mp3Blob, 'mp3');
+    status('MP3 downloaded.');
+  } catch (e) {
+    save(wavBlob, 'wav');
+    status('Could not make MP3 (' + e.message + '), downloaded WAV instead.');
+  }
+};
+</script>
+</body>
+</html>
